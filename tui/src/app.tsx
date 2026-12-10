@@ -67,7 +67,8 @@ export function App(props: AppProps) {
   const [chats, setChats] = createSignal<api.ConversationSummary[]>([])
   const [chatsLoading, setChatsLoading] = createSignal(false)
   const [chatsMore, setChatsMore] = createSignal(true)
-  const [hoveredRecent, setHoveredRecent] = createSignal(-1)
+  /** Highlighted row of the start screen's recent list, by hover or ↓ from an empty input; -1 for none. */
+  const [recentCursor, setRecentCursor] = createSignal(-1)
   const recentChats = () => chats().slice(0, 3)
   const [loadingMore, setLoadingMore] = createSignal(false)
   const [searchResults, setSearchResults] = createSignal<api.ConversationSummary[] | null>(null)
@@ -615,6 +616,21 @@ export function App(props: AppProps) {
       return
     }
 
+    // Start screen: ↓ from an empty input walks into the recent chats, ↑ back out.
+    const recent = recentChats()
+    if (!hasMessages() && recent.length && !input?.plainText) {
+      const at = recentCursor()
+      if (key.name === "down") { key.preventDefault(); return setRecentCursor(Math.min(recent.length - 1, at + 1)) }
+      if (key.name === "up" && at >= 0) { key.preventDefault(); return setRecentCursor(at - 1) }
+      if (at >= 0 && (key.name === "return" || key.name === "kpenter")) {
+        key.preventDefault()
+        setRecentCursor(-1)
+        return void openConversation(recent[at]!.id)
+      }
+      if (at >= 0 && key.name === "escape") { key.preventDefault(); return setRecentCursor(-1) }
+    }
+    if (recentCursor() >= 0) setRecentCursor(-1)
+
     const matches = commandMatches()
     if (matches.length) {
       if (key.name === "up") { key.preventDefault(); return setCommandCursor((value) => Math.max(0, value - 1)) }
@@ -969,29 +985,48 @@ export function App(props: AppProps) {
         </box>
       </box>
 
-      {/* home: the latest chats under the prompt, click to reopen */}
+      {/* home: the latest chats under the prompt; ↓ or click to reopen one */}
       <Show when={!hasMessages() && !findOpen() && recentChats().length > 0 && dimensions().height >= 20}>
-        <box width="100%" alignItems="center" flexShrink={0} marginTop={2}>
+        <box width="100%" alignItems="center" flexShrink={0} marginTop={1}>
           <box width="100%" maxWidth={75} flexDirection="column">
-            <box paddingLeft={3} paddingRight={2}>
-              <text selectable={false} fg={color.muted}>Recent</text>
+            <box flexDirection="row" paddingLeft={3} paddingRight={2} marginBottom={1}>
+              <text selectable={false} flexGrow={1} fg={color.muted}>Recent chats</text>
+              <Show when={width() >= 44}>
+                <text selectable={false} flexShrink={0} fg={color.text}>
+                  {recentCursor() >= 0 ? "enter " : "↓ "}
+                  <span style={{ fg: color.muted }}>{recentCursor() >= 0 ? "open" : "pick"}</span>
+                </text>
+              </Show>
             </box>
             <For each={recentChats()}>
-              {(item, index) => (
-                <box
-                  flexDirection="row"
-                  gap={2}
-                  paddingLeft={3}
-                  paddingRight={2}
-                  backgroundColor={hoveredRecent() === index() ? color.raised : RGBA.fromInts(0, 0, 0, 0)}
-                  onMouseOver={() => setHoveredRecent(index())}
-                  onMouseOut={() => setHoveredRecent((at) => (at === index() ? -1 : at))}
-                  onMouseUp={() => void openConversation(item.id)}
-                >
-                  <text selectable={false} flexGrow={1} fg={color.text} overflow="hidden" wrapMode="none">{item.title || "Untitled"}</text>
-                  <text selectable={false} flexShrink={0} fg={color.muted}>{relativeTime(item.update_time)}</text>
-                </box>
-              )}
+              {(item, index) => {
+                const active = () => recentCursor() === index()
+                return (
+                  <box
+                    border={["left"]}
+                    customBorderChars={SPLIT}
+                    borderColor={active() ? color.agent : RGBA.fromInts(0, 0, 0, 0)}
+                    backgroundColor={active() ? color.raised : RGBA.fromInts(0, 0, 0, 0)}
+                    onMouseOver={() => setRecentCursor(index())}
+                    onMouseOut={() => setRecentCursor((at) => (at === index() ? -1 : at))}
+                    onMouseUp={() => { setRecentCursor(-1); void openConversation(item.id) }}
+                  >
+                    <box flexDirection="row" gap={2} paddingLeft={2} paddingRight={2}>
+                      <text
+                        selectable={false}
+                        flexGrow={1}
+                        fg={active() ? color.text : color.md.text}
+                        attributes={active() ? TextAttributes.BOLD : undefined}
+                        overflow="hidden"
+                        wrapMode="none"
+                      >
+                        {item.title || "Untitled"}
+                      </text>
+                      <text selectable={false} flexShrink={0} fg={active() ? color.text : color.muted}>{relativeTime(item.update_time)}</text>
+                    </box>
+                  </box>
+                )
+              }}
             </For>
           </box>
         </box>
