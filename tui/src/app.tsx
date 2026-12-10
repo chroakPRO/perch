@@ -837,11 +837,17 @@ export function App(props: AppProps) {
 
   const prompt = (
     <box width="100%" visible={!findOpen()}>
-      <box width="100%" border={["left"]} customBorderChars={{ ...SPLIT, bottomLeft: "╹" }} borderColor={renaming() ? color.warning : color.agent}>
+      {/* full-height bar and fill, like the user message box */}
+      <box
+        width="100%"
+        border={["left"]}
+        customBorderChars={SPLIT}
+        borderColor={renaming() ? color.warning : color.agent}
+        backgroundColor={theme() === "black" ? color.promptBg : undefined}
+      >
         <box
           paddingLeft={gutter()}
           paddingRight={gutter()}
-          backgroundColor={theme() === "black" ? color.promptBg : undefined}
           flexShrink={0}
           flexGrow={1}
           width="100%"
