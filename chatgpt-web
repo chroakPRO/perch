@@ -350,8 +350,19 @@ class ChatGPTWebClient:
     def verify(self) -> dict[str, Any]:
         return self.request("GET", self.list_url).json()
 
-    def list_conversations(self, maximum: int | None) -> list[dict[str, Any]]:
-        offset = 0
+    def search_conversations(self, query: str, cursor: str | None = None) -> dict[str, Any]:
+        params: dict[str, Any] = {"query": query}
+        if cursor:
+            params["cursor"] = cursor
+        return self.request(
+            "GET",
+            urljoin(CHATGPT_ORIGIN, "/backend-api/conversations/search"),
+            params=params,
+        ).json()
+
+    def list_conversations(
+        self, maximum: int | None, offset: int = 0
+    ) -> list[dict[str, Any]]:
         conversations: list[dict[str, Any]] = []
         seen: set[str] = set()
         while True:
@@ -407,10 +418,13 @@ class ChatGPTWebClient:
         prompt: str,
         attachments: list[dict[str, Any]] | None = None,
         on_event: Any = None,
+        files: list[str] | None = None,
     ) -> tuple[str, dict[str, Any], set[str]]:
         mode = send_mode()
         if attachments and mode not in {"direct", "auto"}:
             raise ChatGPTWebError("image attachments require CHATGPT_WEB_SEND_MODE=direct")
+        if files and mode != "browser":
+            raise ChatGPTWebError("pasted images require CHATGPT_WEB_SEND_MODE=browser")
         def progress(stage):
             if on_event is not None:
                 on_event({"type": "status", "stage": stage})
@@ -429,7 +443,9 @@ class ChatGPTWebClient:
 
         if mode == "browser":
             progress("browser")
-            return self.send_prompt_browser(conversation_id, prompt, previous_ids, on_event)
+            return self.send_prompt_browser(
+                conversation_id, prompt, previous_ids, on_event, files or []
+            )
 
         # Only signing failures occur before submission. Never catch HTTP, stream,
         # callback, or history errors here: the message may already have arrived.
@@ -462,10 +478,19 @@ class ChatGPTWebClient:
 
     def send_prompt_browser(
         self, conversation_id: str | None, prompt: str,
-        previous_ids: set[str], on_event: Any = None,
+        previous_ids: set[str], on_event: Any = None, files: list[str] | None = None,
     ) -> tuple[str, dict[str, Any], set[str]]:
         if not chrome_is_ready(self.cdp_url):
-            launch_login_browser(self.cdp_url)
+            launch_login_browser(self.cdp_url, minimized=True)
+        with BrowserTabLock():
+            return self._send_prompt_browser_locked(
+                conversation_id, prompt, previous_ids, on_event, files or []
+            )
+
+    def _send_prompt_browser_locked(
+        self, conversation_id: str | None, prompt: str,
+        previous_ids: set[str], on_event: Any = None, files: list[str] | None = None,
+    ) -> tuple[str, dict[str, Any], set[str]]:
         # Browser errors never trigger another transport or another submission.
         helper = Path(__file__).with_name("chrome-send.js")
         environment = os.environ.copy()
@@ -486,6 +511,7 @@ class ChatGPTWebClient:
             process.stdin.write(json.dumps({
                 "conversation_id": conversation_id,
                 "prompt": prompt,
+                "files": files or [],
             }))
             process.stdin.close()
             resolved_id = None
@@ -1190,6 +1216,9 @@ def run_fullscreen(
         })
         rename_cached_conversation(selected_id, new_title)
 
+    def choose_model(selected_id: str | None, name: str, effort: str) -> dict[str, Any]:
+        return select_browser_model(cdp_url, selected_id, name, effort)
+
     cached_id = cached_conversation.get("id") if cached_conversation else None
     cached_messages = cached_conversation.get("messages") if cached_conversation else None
     if isinstance(cached_id, str) and cached_id:
@@ -1207,6 +1236,7 @@ def run_fullscreen(
         upload_image=upload_image,
         rename_conversation=rename,
         set_active_conversation=set_active_conversation,
+        select_model=choose_model if send_mode() == "browser" else None,
     )
     return 0
 
@@ -1345,13 +1375,106 @@ def chrome_is_ready(cdp_url: str) -> bool:
         return False
 
 
+def log_daemon_error(command: Any, message: str) -> None:
+    """Record a failed request for later diagnosis: never the prompt, only the error."""
+    try:
+        path = persistent_profile_path().parent / "daemon.log"
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as log:
+            log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {command if isinstance(command, str) else '?'}: {message[:300]}\n")
+    except OSError:
+        pass
+
+
 def persistent_profile_path() -> Path:
     data_home = os.environ.get("XDG_DATA_HOME")
     root = Path(data_home) if data_home else Path.home() / ".local" / "share"
     return root / "chatgpt-web" / "chrome-profile"
 
 
-def launch_login_browser(cdp_url: str) -> dict[str, Any]:
+class BrowserTabLock:
+    """Serialize use of the single ChatGPT tab across windows and the daemon."""
+
+    def __init__(self, wait: float | None = None) -> None:
+        self.wait = wait
+        self.stream: Any = None
+
+    def __enter__(self) -> "BrowserTabLock":
+        path = persistent_profile_path().parent / "browser-tab.lock"
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.stream = open(path, "a+", encoding="utf-8")
+        deadline = None if self.wait is None else time.monotonic() + self.wait
+        while True:
+            try:
+                fcntl.flock(self.stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except BlockingIOError:
+                if deadline is not None and time.monotonic() >= deadline:
+                    self.stream.close()
+                    raise ChatGPTWebError(
+                        "ChatGPT is busy answering in another window; try again shortly"
+                    )
+                time.sleep(0.1)
+
+    def __exit__(self, *_exc: object) -> None:
+        self.stream.close()
+
+
+def minimize_browser(cdp_url: str) -> None:
+    environment = os.environ.copy()
+    environment["CHATGPT_WEB_CDP_URL"] = cdp_url.rstrip("/")
+    result = subprocess.run(
+        ["node", str(Path(__file__).with_name("chrome-window.js"))],
+        capture_output=True, text=True, timeout=20, env=environment,
+    )
+    if result.returncode:
+        raise ChatGPTWebError(
+            result.stderr.strip().removeprefix("chatgpt-web window: ")
+            or "Could not minimize Chrome"
+        )
+
+
+def ensure_minimized_browser(cdp_url: str) -> dict[str, Any]:
+    state = launch_login_browser(cdp_url, minimized=True)
+    if state.get("browser") == "already_running":
+        minimize_browser(cdp_url)
+    return state
+
+
+def select_browser_model(
+    cdp_url: str, conversation_id: str | None, name: str, effort: str,
+    probe_levels: bool = False,
+) -> dict[str, Any]:
+    if not chrome_is_ready(cdp_url):
+        launch_login_browser(cdp_url, minimized=True)
+    environment = os.environ.copy()
+    environment["CHATGPT_WEB_CDP_URL"] = cdp_url.rstrip("/")
+    with BrowserTabLock(wait=30):
+        try:
+            result = subprocess.run(
+                ["node", str(Path(__file__).with_name("chrome-send.js"))],
+                input=json.dumps({
+                    "conversation_id": conversation_id,
+                    "model_selection": name,
+                    "effort_direction": effort,
+                    "probe_levels": probe_levels,
+                }),
+                capture_output=True,
+                text=True,
+                timeout=60,
+                env=environment,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise ChatGPTWebError("Timed out checking the model in Chrome") from error
+    if result.returncode:
+        raise ChatGPTWebError(
+            result.stderr.strip().removeprefix("chatgpt-web send: ")
+            or "Could not check the model in Chrome"
+        )
+    return json.loads(result.stdout)
+
+
+def launch_login_browser(cdp_url: str, minimized: bool = False) -> dict[str, Any]:
     if chrome_is_ready(cdp_url):
         return {"browser": "already_running", "cdp_url": cdp_url}
     parsed = urlsplit(cdp_url)
@@ -1376,6 +1499,10 @@ def launch_login_browser(cdp_url: str) -> dict[str, Any]:
             f"--remote-debugging-port={port}",
             "--no-first-run",
             "--no-default-browser-check",
+            # The ChatGPT tab must keep running while its window is minimized.
+            "--disable-background-timer-throttling",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-renderer-backgrounding",
             "--new-window",
             "https://chatgpt.com/",
         ],
@@ -1388,6 +1515,11 @@ def launch_login_browser(cdp_url: str) -> dict[str, Any]:
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         if chrome_is_ready(cdp_url):
+            if minimized:
+                try:
+                    minimize_browser(cdp_url)
+                except (ChatGPTWebError, subprocess.TimeoutExpired):
+                    pass
             return {
                 "browser": "started",
                 "cdp_url": cdp_url,
@@ -1431,7 +1563,18 @@ def handle_daemon_command(
         maximum = request.get("maximum")
         if maximum is not None and (not isinstance(maximum, int) or maximum < 1):
             raise ChatGPTWebError("invalid conversation limit")
-        return {"items": client.list_conversations(maximum)}, False
+        offset = request.get("offset", 0)
+        if not isinstance(offset, int) or offset < 0:
+            raise ChatGPTWebError("invalid conversation offset")
+        return {"items": client.list_conversations(maximum, offset)}, False
+    if command == "search":
+        query = request.get("query")
+        cursor = request.get("cursor")
+        if not isinstance(query, str) or not query.strip():
+            raise ChatGPTWebError("search query is required")
+        if cursor is not None and not isinstance(cursor, str):
+            raise ChatGPTWebError("invalid search cursor")
+        return client.search_conversations(query.strip(), cursor), False
     if command == "show":
         conversation_id = request.get("conversation_id")
         if not isinstance(conversation_id, str) or not conversation_id:
@@ -1537,12 +1680,18 @@ def run_daemon(socket_path: Path, cdp_url: str) -> int:
                     raise
                 stop_after_response = False
                 with connection:
+                    request: Any = None
                     try:
                         request = receive_json(connection)
                         if request.get("command") == "send_stream":
                             conversation_id = request.get("conversation_id")
                             prompt = request.get("prompt")
                             attachments = request.get("attachments", [])
+                            files = request.get("files", [])
+                            if not isinstance(files, list) or not all(
+                                isinstance(item, str) and os.path.isabs(item) for item in files
+                            ):
+                                raise ChatGPTWebError("invalid file list")
                             if conversation_id is not None and not isinstance(
                                 conversation_id, str
                             ):
@@ -1560,6 +1709,7 @@ def run_daemon(socket_path: Path, cdp_url: str) -> int:
                                 lambda event: send_json_line(connection, {
                                     "ok": True, "event": event,
                                 }),
+                                files,
                             )
                             cache_conversation(conversation)
                             send_json_line(connection, {
@@ -1573,10 +1723,16 @@ def run_daemon(socket_path: Path, cdp_url: str) -> int:
                             continue
                         result, stop_after_response = handle_daemon_command(client, request)
                         send_json(connection, {"ok": True, "result": result})
-                    except (ChatGPTWebError, httpx.HTTPError, OSError) as error:
+                    except Exception as error:
+                        # One failed request must not stop the daemon: the
+                        # client would only see the connection drop.
+                        message = str(error)
+                        if not isinstance(error, (ChatGPTWebError, httpx.HTTPError, OSError)):
+                            message = f"unexpected {type(error).__name__}: {message}"
+                        log_daemon_error(request.get("command") if isinstance(request, dict) else None, message)
                         try:
                             send_json_line(connection, {
-                                "ok": False, "error": str(error),
+                                "ok": False, "error": message,
                             })
                         except OSError:
                             pass
@@ -1605,6 +1761,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("login", help="launch the persistent login browser")
+    commands.add_parser(
+        "browser", help="start the ChatGPT browser if needed and minimize it"
+    )
+    model_parser = commands.add_parser(
+        "model", help="read or change the ChatGPT model through the browser"
+    )
+    model_parser.add_argument("--conversation", default=None)
+    model_parser.add_argument("--select", default="")
+    model_parser.add_argument("--effort", default="")
+    model_parser.add_argument(
+        "--levels", action="store_true", help="also report every thinking level's name"
+    )
     auth_parser = commands.add_parser(
         "auth", help="verify the saved ChatGPT session"
     )
@@ -1658,6 +1826,17 @@ def main() -> int:
             print(json.dumps(
                 launch_login_browser(args.cdp_url), separators=(",", ":")
             ))
+            return 0
+        if args.command == "browser":
+            print(json.dumps(
+                ensure_minimized_browser(args.cdp_url), separators=(",", ":")
+            ))
+            return 0
+        if args.command == "model":
+            print(json.dumps(select_browser_model(
+                args.cdp_url, args.conversation, args.select, args.effort,
+                args.levels,
+            ), ensure_ascii=False, separators=(",", ":")))
             return 0
         if args.command == "daemon":
             return run_daemon(args.daemon_socket or args.socket, args.cdp_url)

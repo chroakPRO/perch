@@ -17,7 +17,10 @@ class ComposerError extends Error {
 // identity and text are re-checked in the same evaluation as the click, so a
 // change after the host's last inspection can never be sent.
 function pageComposer(action, expected, expectedId, normalizeText) {
-  const editor = [...document.querySelectorAll("#prompt-textarea")].find((node) =>
+  // ChatGPT dropped the #prompt-textarea id; its editor is a ProseMirror node.
+  const editor = [...document.querySelectorAll(
+    '#prompt-textarea, form .ProseMirror[contenteditable="true"], .ProseMirror[contenteditable="true"]',
+  )].find((node) =>
     node.isConnected && node.getClientRects().length > 0 &&
     (node.isContentEditable || node.tagName === "TEXTAREA"));
   if (!editor) return { present: false, refused: action === "click" };
@@ -33,7 +36,15 @@ function pageComposer(action, expected, expectedId, normalizeText) {
     : children.length && children.every((node) => node.nodeName === "P")
       ? children.map(inline).join("\n") : editor.textContent;
   if (action === "focus") editor.focus();
-  const button = document.querySelector('button[data-testid="send-button"]');
+  if (action === "clear") {
+    editor.focus();
+    document.execCommand("selectAll", false);
+    document.execCommand("delete", false);
+  }
+  // The send button lost its data-testid; it is the submit button of the
+  // editor's form.
+  const button = document.querySelector('button[data-testid="send-button"]') ||
+    editor.closest("form")?.querySelector('button[type="submit"]');
   const sendReady = !!button && button.isConnected && !button.disabled;
   const matches = action === "click" && editor.__chatgptWebId === expectedId &&
     normalizeText(text) === expected;
@@ -59,6 +70,7 @@ function cdpPage(call) {
   return {
     inspect: () => run("inspect"),
     focus: () => run("focus"),
+    clear: () => run("clear"),
     clickSend: (expected, id) => run("click", expected, id),
     insertText: (text) => call("Input.insertText", { text }),
   };
@@ -95,11 +107,20 @@ async function submitPrompt(page, prompt, options = {}) {
     const end = until(o.readyMs);
     let id = null;
     let since = 0;
+    let clears = 0;
     while (now() < end) {
       const snap = await inspect(page);
       if (!snap.present) id = null;
       else if (snap.id !== id) [id, since] = [snap.id, now()];
       else if (now() - since >= o.stableMs) {
+        // A browser dedicated to this client has no user drafts: leftovers
+        // come from an earlier failed send and may be cleared, boundedly.
+        if (normalize(snap.text) && o.clearDraft && page.clear && clears < 2) {
+          clears++;
+          await page.clear();
+          id = null;
+          continue;
+        }
         if (normalize(snap.text)) {
           throw new ComposerError("ChatGPT composer has an existing draft; it was left untouched");
         }

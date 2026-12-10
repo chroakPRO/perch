@@ -6,7 +6,6 @@ import asyncio
 from io import StringIO
 import base64
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -27,6 +26,7 @@ from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.dimension import D
 from prompt_toolkit.layout.menus import CompletionsMenu
 from prompt_toolkit.layout.processors import Processor, Transformation
+from prompt_toolkit.mouse_events import MouseEventType
 from prompt_toolkit.styles import Style
 from prompt_toolkit.data_structures import Point
 from prompt_toolkit.widgets import Frame, TextArea
@@ -57,6 +57,7 @@ SendPrompt = Callable[
 UploadImage = Callable[[bytes, str, str, int, int], dict[str, Any]]
 RenameConversation = Callable[[str, str], None]
 SetActiveConversation = Callable[[str | None], None]
+SelectModel = Callable[[str | None, str, str], dict[str, Any]]
 
 ANNOTATION_PATTERN = re.compile(r"\ue200([^\ue201\ue202]+)(?:\ue202(.*?))?\ue201")
 FILE_CITATION_PATTERN = re.compile(
@@ -176,6 +177,8 @@ class SlashCommandCompleter(Completer):
         ("/new", "start a new conversation"),
         ("/resume", "search recent conversations"),
         ("/history", "reload this conversation"),
+        ("/model", "show or select a ChatGPT model"),
+        ("/effort", "adjust thinking effort"),
         ("/rename", "rename this conversation"),
         ("/copy", "copy the latest response"),
         ("/remove", "remove the latest image"),
@@ -215,9 +218,16 @@ class ComposerPlaceholderProcessor(Processor):
 class TranscriptWindow(Window):
     """A Window with the multi-line wheel movement users expect in terminals."""
 
-    def __init__(self, *args: Any, on_manual_scroll: Callable[[], None], **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *args: Any,
+        on_manual_scroll: Callable[[], None],
+        on_reach_bottom: Callable[[], None] = lambda: None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(*args, **kwargs)
         self.on_manual_scroll = on_manual_scroll
+        self.on_reach_bottom = on_reach_bottom
 
     def _scroll_up(self) -> None:
         info = self.render_info
@@ -230,9 +240,12 @@ class TranscriptWindow(Window):
         info = self.render_info
         if info is None:
             return
-        self.on_manual_scroll()
         last_scroll = max(0, info.content_height - info.window_height)
         self.vertical_scroll = min(last_scroll, info.vertical_scroll + 4)
+        if self.vertical_scroll < last_scroll:
+            self.on_manual_scroll()
+        else:
+            self.on_reach_bottom()
 
 
 def render_chatgpt_annotations(text: str) -> str:
@@ -319,6 +332,7 @@ class ChatTui:
         upload_image: UploadImage | None = None,
         rename_conversation: RenameConversation | None = None,
         set_active_conversation: SetActiveConversation | None = None,
+        select_model: SelectModel | None = None,
     ) -> None:
         self.list_conversations = list_conversations
         self.load_conversation = load_conversation
@@ -326,9 +340,15 @@ class ChatTui:
         self.upload_image = upload_image
         self.rename_conversation = rename_conversation
         self.set_active_conversation = set_active_conversation
+        self.select_model = select_model
+        self.changing_model = False
+        self.model_panel: dict[str, Any] | None = None
+        self.model_cursor = 0
+        self.effort = ""
         self.conversation_id = conversation_id
         self.title = title
-        self.model = model or os.environ.get("CHATGPT_WEB_MODEL", "gpt-5-6-thinking")
+        self.default_model_label = os.environ.get("CHATGPT_WEB_MODEL") or "ChatGPT"
+        self.model = model or self.default_model_label
         self.messages: list[Message] = []
         for message in initial_messages or []:
             visible = visible_chat_message(message)
@@ -357,6 +377,9 @@ class ChatTui:
         self.full_footer_filter = Condition(
             lambda: self.viewport_height().preferred >= 7
         )
+        self.model_filter = Condition(
+            lambda: self.model_panel is not None and self.full_footer_filter()
+        )
         self.follow_output = True
         self.transcript_line_count = 1
         self.active_started: float | None = None
@@ -383,6 +406,7 @@ class ChatTui:
             right_margins=[],
             allow_scroll_beyond_bottom=False,
             on_manual_scroll=self.pause_following,
+            on_reach_bottom=self.scroll_bottom,
         )
         self.input = TextArea(
             height=D(min=1, max=6),
@@ -421,6 +445,15 @@ class ChatTui:
                         style="class:activity",
                     ),
                     filter=self.full_footer_filter,
+                ),
+                ConditionalContainer(
+                    content=Window(
+                        content=FormattedTextControl(self.render_model_panel),
+                        height=self.model_panel_height,
+                        wrap_lines=False,
+                        style="class:picker",
+                    ),
+                    filter=self.model_filter,
                 ),
                 ConditionalContainer(
                     content=Window(height=1, char=" ", style="class:composer"),
@@ -485,7 +518,7 @@ class ChatTui:
             full_screen=False,
             # Completed turns are written into the terminal's scrollback. Let
             # the terminal keep wheel events so that history remains reachable.
-            mouse_support=False,
+            mouse_support=True,
             min_redraw_interval=0.05,
             max_render_postpone_time=0.1,
             before_render=self.detect_terminal_resize,
@@ -496,8 +529,21 @@ class ChatTui:
                 "prompt": "bg:#4b4b4b bold #f9fafb",
                 "placeholder": "bg:#4b4b4b #9ca3af",
                 "metadata": "bg:#272727 #9ca3af",
-                "metadata.model": "bg:#272727 #fbbf24",
-                "metadata.ready": "bg:#272727 #86efac",
+                "metadata.model": "bg:#272727 #e5e7eb bold",
+                "metadata.caret": "bg:#272727 #6b7280",
+                "picker": "bg:#1c1c1c #d1d5db",
+                "picker.title": "bg:#1c1c1c #9ca3af bold",
+                "picker.hint": "bg:#1c1c1c #6b7280",
+                "picker.rule": "bg:#1c1c1c #333333",
+                "picker.row": "bg:#1c1c1c #d1d5db",
+                "picker.cursor": "bg:#2a2a2a #ffffff",
+                "picker.bar": "bg:#2a2a2a #10a37f bold",
+                "picker.check": "bg:#1c1c1c #10a37f bold",
+                "picker.check.cursor": "bg:#2a2a2a #10a37f bold",
+                "picker.label": "bg:#1c1c1c #9ca3af",
+                "picker.effort": "bg:#1c1c1c #f9fafb bold",
+                "picker.dot": "bg:#1c1c1c #4b5563",
+                "picker.dot.on": "bg:#1c1c1c #10a37f bold",
                 "help": "bg:#1f2937 #9ca3af",
                 "frame.label": "#5eead4",
                 "frame.border": "#4b5563",
@@ -570,22 +616,116 @@ class ChatTui:
         return FormattedText([("", "")])
 
     def render_metadata(self) -> FormattedText:
-        cwd = str(Path.cwd())
-        home = str(Path.home())
-        if cwd == home or cwd.startswith(home + os.sep):
-            cwd = "~" + cwd[len(home):]
-        state = (
-            "streaming" if self.busy else
-            "loading" if self.loading_conversation else
-            "uploading" if self.uploading_image else
-            "ready"
-        )
-        title = self.title if len(self.title) <= 42 else self.title[:39] + "…"
-        return FormattedText([
-            ("class:metadata.model", f" {self.model} "),
-            ("class:metadata.ready", f"{state} "),
-            ("class:metadata", f"· {title} · {cwd} "),
+        model = f" {self.model}"
+        if self.effort:
+            model += f" · {self.effort}"
+        caret = " ▴ " if self.model_panel is not None else " ▾ "
+        title_width = self.terminal_columns() - len(model) - len(caret) - 2
+        parts = [
+            self.model_button(model, self.toggle_model_panel),
+            self.model_button(caret, self.toggle_model_panel, "class:metadata.caret"),
+        ]
+        if title_width > 1:
+            title = self.title
+            if len(title) > title_width:
+                title = title[:title_width - 1] + "…"
+            parts.append(("class:metadata", f"· {title} "))
+        return FormattedText(parts)
+
+    def model_button(
+        self, label: str, action: Callable[[], None], style: str = "class:metadata.model"
+    ) -> tuple:
+        def click(event: Any) -> Any:
+            if event.event_type == MouseEventType.MOUSE_UP:
+                action()
+                return None
+            return NotImplemented
+
+        return (style, label, click)
+
+    def toggle_model_panel(self) -> None:
+        if self.model_panel is None:
+            self.change_model("")
+        else:
+            self.close_model_panel()
+
+    def close_model_panel(self) -> None:
+        self.model_panel = None
+        self.app.invalidate()
+
+    def model_options(self) -> list[str]:
+        return list((self.model_panel or {}).get("options") or [])
+
+    def model_panel_height(self) -> D:
+        # Title, one row per model, divider, effort row.
+        return D.exact(len(self.model_options()) + 3)
+
+    def move_model_cursor(self, step: int) -> None:
+        options = self.model_options()
+        if options:
+            self.model_cursor = (self.model_cursor + step) % len(options)
+            self.app.invalidate()
+
+    def choose_model_at_cursor(self) -> None:
+        options = self.model_options()
+        if options:
+            self.change_model(options[min(self.model_cursor, len(options) - 1)])
+
+    def render_model_panel(self) -> FormattedText:
+        state = self.model_panel or {}
+        width = max(16, self.terminal_columns())
+        options = self.model_options()
+        cursor = min(self.model_cursor, max(0, len(options) - 1))
+        busy = self.changing_model
+
+        hint = "working… " if busy else "↑↓ model  ←→ thinking  esc "
+        if len(hint) + 7 > width:
+            hint = "working… " if busy else "esc "
+        title = " Model"
+        parts: list[tuple] = [
+            ("class:picker.title", title),
+            ("class:picker.hint", hint.rjust(max(0, width - len(title)))),
+            ("", "\n"),
+        ]
+        for index, choice in enumerate(options):
+            on_cursor = index == cursor
+            selected = choice == state.get("selected")
+            row = "class:picker.cursor" if on_cursor else "class:picker.row"
+            bar = ("class:picker.bar", "▌") if on_cursor else (row, " ")
+            check = "class:picker.check.cursor" if on_cursor else "class:picker.check"
+            name = choice if len(choice) <= width - 6 else choice[:max(1, width - 7)] + "…"
+            action = lambda name=choice: self.change_model(name)
+            parts.extend([
+                self.model_button(bar[1], action, bar[0]),
+                self.model_button(" " + name.ljust(width - 5), action, row),
+                self.model_button(" ✓ " if selected else "   ", action, check),
+                ("", "\n"),
+            ])
+        parts.append(("class:picker.rule", "─" * width + "\n"))
+        effort = self.effort or "Unavailable"
+        power = state.get("power") or {}
+        low, high, value = power.get("min"), power.get("max"), power.get("value")
+        label = " Thinking"
+        dots: list[tuple] = []
+        if isinstance(low, int) and isinstance(high, int) and isinstance(value, int):
+            for level in range(low, high + 1):
+                style = "class:picker.dot.on" if level <= value else "class:picker.dot"
+                glyph = "●" if level == value else "━━●" if level <= value else "──○"
+                if level == low:
+                    glyph = "●" if level <= value else "○"
+                elif level == value:
+                    glyph = "━━●"
+                dots.append(self.model_button(
+                    glyph, lambda level=level: self.change_model("", str(level)), style,
+                ))
+        used = len(label) + sum(len(dot[1]) for dot in dots) + len(effort) + 3
+        parts.extend([
+            ("class:picker.label", label),
+            ("class:picker", " " * max(1, width - used)),
+            *dots,
+            ("class:picker.effort", f"  {effort} "),
         ])
+        return FormattedText(parts)
 
     def render_transcript(self) -> str:
         with self.lock:
@@ -632,10 +772,7 @@ class ChatTui:
         return rendered
 
     def transcript_width(self) -> int:
-        try:
-            return max(40, self.app.output.get_size().columns - 3)
-        except Exception:
-            return max(40, shutil.get_terminal_size((100, 24)).columns - 3)
+        return max(8, self.terminal_columns() - 3)
 
     def detect_terminal_resize(self, _app: Application[Any]) -> None:
         """Replay committed history when terminal dimensions change."""
@@ -716,12 +853,14 @@ class ChatTui:
         sys.stdout.flush()
 
     def partition_history(self, rendered: str) -> str:
-        """Keep the newest viewport live and return older lines to commit."""
-        transcript_rows = max(1, self.viewport_height().preferred - 5)
-        lines = rendered.splitlines(keepends=True)
-        split = max(0, len(lines) - transcript_rows)
-        self.history_tail = "".join(lines[split:])
-        return self.stabilize_prompt_backgrounds("".join(lines[:split]))
+        """Keep the whole history in the transcript window.
+
+        Mouse mode sends wheel events to the app rather than the terminal, so
+        lines written to native scrollback would be unreachable. Nothing is
+        committed to scrollback; the transcript window scrolls instead.
+        """
+        self.history_tail = rendered
+        return ""
 
     @staticmethod
     def stabilize_prompt_backgrounds(rendered: str) -> str:
@@ -968,6 +1107,38 @@ class ChatTui:
         def close_resume(_event: Any) -> None:
             self.close_resume()
 
+        picker_keys = Condition(
+            lambda: self.model_panel is not None
+            and not self.resume_visible
+            and not self.input.text
+        )
+
+        @bindings.add("up", filter=picker_keys, eager=True)
+        def picker_up(_event: Any) -> None:
+            self.move_model_cursor(-1)
+
+        @bindings.add("down", filter=picker_keys, eager=True)
+        def picker_down(_event: Any) -> None:
+            self.move_model_cursor(1)
+
+        @bindings.add("enter", filter=picker_keys, eager=True)
+        def picker_choose(_event: Any) -> None:
+            self.choose_model_at_cursor()
+
+        @bindings.add("escape", filter=picker_keys, eager=True)
+        def picker_close(_event: Any) -> None:
+            self.close_model_panel()
+
+        @bindings.add("left", filter=picker_keys, eager=True)
+        def picker_lower(_event: Any) -> None:
+            if (self.model_panel or {}).get("can_lower"):
+                self.change_model("", "lower")
+
+        @bindings.add("right", filter=picker_keys, eager=True)
+        def picker_raise(_event: Any) -> None:
+            if (self.model_panel or {}).get("can_raise"):
+                self.change_model("", "higher")
+
         @bindings.add("pageup")
         def page_up(_event: Any) -> None:
             self.pause_following()
@@ -1023,6 +1194,10 @@ class ChatTui:
         self.app.invalidate()
 
     def submit_prompt(self) -> None:
+        if self.changing_model:
+            self.status = "Checking models · draft kept"
+            self.app.invalidate()
+            return
         if self.loading_conversation:
             self.status = "Conversation still loading · draft kept"
             self.app.invalidate()
@@ -1070,6 +1245,9 @@ class ChatTui:
             if self.set_active_conversation is not None:
                 self.set_active_conversation(None)
             self.title = "New conversation"
+            self.model = self.default_model_label
+            self.effort = ""
+            self.model_panel = None
             self.pending_attachments.clear()
             self.status = "Started a new conversation"
             self.scroll_bottom()
@@ -1093,6 +1271,15 @@ class ChatTui:
                 self.app.invalidate()
         elif name == "/rename":
             self.rename_current_conversation(argument)
+        elif name == "/model":
+            self.change_model(argument.strip())
+        elif name == "/effort":
+            effort = argument.strip().lower()
+            if effort in ("", "lower", "higher") or effort.isdigit():
+                self.change_model("", effort)
+            else:
+                self.status = "Usage: /effort lower or /effort higher"
+                self.app.invalidate()
         elif name == "/copy":
             self.copy_latest_response()
         elif name == "/remove":
@@ -1109,6 +1296,9 @@ class ChatTui:
                 "- `/resume` search recent conversations\n"
                 "- `/resume ID` open a conversation directly\n"
                 "- `/history` reload this conversation\n"
+                "- `/model` show available models\n"
+                "- `/model NAME` select a model\n"
+                "- `/effort lower` or `/effort higher` adjust thinking effort\n"
                 "- `/rename TITLE` rename this conversation\n"
                 "- `/copy` copy the latest assistant response\n"
                 "- `/remove` remove the latest pending image\n"
@@ -1118,6 +1308,42 @@ class ChatTui:
         else:
             self.status = f"Unknown command: {name}"
             self.app.invalidate()
+
+    def change_model(self, name: str, effort: str = "") -> None:
+        if self.busy or self.loading_conversation or self.changing_model:
+            return
+        if self.select_model is None:
+            self.status = "Model selection is unavailable"
+            self.app.invalidate()
+            return
+        conversation_id = self.conversation_id
+        self.changing_model = True
+        self.status = "Checking ChatGPT models…"
+        self.app.invalidate()
+
+        def update() -> None:
+            try:
+                result = self.select_model(conversation_id, name, effort)
+                selected = result.get("selected")
+                if selected:
+                    self.model = selected
+                self.effort = result.get("effort") or ""
+                options = list(result.get("options") or [])
+                if selected in options:
+                    self.model_cursor = options.index(selected)
+                self.model_panel = result
+                if not self.full_footer_filter():
+                    options = ", ".join(result["options"])
+                    self.append_system(f"Model: {selected or 'Unknown'} · {self.effort}\n\nAvailable: {options}")
+                self.status = f"Model: {selected}" if selected else "No model selected"
+            except Exception as error:
+                self.append_system(f"Model picker: {error}")
+                self.status = "Model picker could not verify the selection"
+            finally:
+                self.changing_model = False
+                self.app.invalidate()
+
+        threading.Thread(target=update, daemon=True).start()
 
     def rename_current_conversation(self, title: str) -> None:
         title = title.strip()
@@ -1344,6 +1570,9 @@ class ChatTui:
                 if self.set_active_conversation is not None:
                     self.set_active_conversation(conversation_id)
                 self.title = conversation.get("title") or "Untitled"
+                self.model = conversation.get("model") or self.default_model_label
+                self.effort = ""
+                self.model_panel = None
                 self.commit_loaded_history(messages)
             except Exception as error:
                 self.loading_conversation = False
@@ -1447,7 +1676,9 @@ class ChatTui:
         def started() -> None:
             self.event_loop = asyncio.get_running_loop()
             self.app.create_background_task(self.animate_activity())
-            if self.load_on_start and self.conversation_id is not None:
+            # Cached turns render instantly; always refresh from ChatGPT so
+            # turns sent from the website or another window appear too.
+            if self.conversation_id is not None:
                 self.resume_conversation(self.conversation_id)
 
         self.app.run(pre_run=started)
@@ -1464,6 +1695,7 @@ def run_tui(
     upload_image: UploadImage | None = None,
     rename_conversation: RenameConversation | None = None,
     set_active_conversation: SetActiveConversation | None = None,
+    select_model: SelectModel | None = None,
 ) -> None:
     ChatTui(
         list_conversations,
@@ -1476,4 +1708,5 @@ def run_tui(
         upload_image,
         rename_conversation,
         set_active_conversation,
+        select_model,
     ).run()

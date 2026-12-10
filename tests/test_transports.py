@@ -27,8 +27,17 @@ class TransportTests(unittest.TestCase):
     def test_default_browser_keeps_conversation_and_history(self):
         self.client.send_prompt("existing", "hello")
         self.client.send_prompt_browser.assert_called_once_with(
-            "existing", "hello", {"old", "new"}, None)
+            "existing", "hello", {"old", "new"}, None, [])
         self.client.create_sentinel_headers.assert_not_called()
+        self.client.send_prompt_direct.assert_not_called()
+
+    def test_pasted_images_go_to_the_browser_only(self):
+        self.client.send_prompt("existing", "look", files=["/tmp/a.png"])
+        self.client.send_prompt_browser.assert_called_once_with(
+            "existing", "look", {"old", "new"}, None, ["/tmp/a.png"])
+        with patch.dict(os.environ, {"CHATGPT_WEB_SEND_MODE": "direct"}):
+            with self.assertRaisesRegex(ChatGPTWebError, "browser"):
+                self.client.send_prompt("existing", "look", files=["/tmp/a.png"])
         self.client.send_prompt_direct.assert_not_called()
 
     def test_aliases_and_invalid_configuration(self):
@@ -113,7 +122,7 @@ class BrowserProcessTests(unittest.TestCase):
              patch.object(app, "launch_login_browser") as launch, \
              patch.object(app.subprocess, "Popen", return_value=process) as spawn:
             result = client.send_prompt_browser("existing", "hello", {"old"})
-        launch.assert_called_once_with(client.cdp_url)
+        launch.assert_called_once_with(client.cdp_url, minimized=True)
         spawn.assert_called_once()
         self.assertEqual(result, ("existing", {"id": "existing"}, {"old"}))
         self.assertIn('"conversation_id": "existing"', process.stdin.write.call_args.args[0])

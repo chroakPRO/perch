@@ -1,0 +1,19 @@
+{
+  "name": "chatgpt-web-tui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun run src/index.tsx",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@opentui/core": "0.9.17",
+    "@opentui/solid": "0.9.17",
+    "solid-js": "^1.9.12"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  }
+}

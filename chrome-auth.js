@@ -52,11 +52,22 @@ async function main() {
   }, timeoutMs);
 
   function send(method, params = {}) {
-    socket.send(JSON.stringify({ id: ++sequence, method, params }));
+    const id = ++sequence;
+    socket.send(JSON.stringify({ id, method, params }));
+    return id;
   }
 
-  function finish(requestId) {
-    if (finished || !requests.has(requestId) || !extraHeaders.has(requestId)) {
+  // A minimized window never loads the sidebar's conversation list, so after a
+  // grace period any authenticated GET of /backend-api/me carries the same
+  // credentials. The list URL is then the standard first page.
+  const FALLBACK_LIST_URL = "https://chatgpt.com/backend-api/conversations?offset=0&limit=28&order=updated";
+  let fallbackId = null;
+  const fallbackIds = new Set();
+  let fallbackReady = false;
+
+  function finish(requestId, allowMissingExtraHeaders = false, url = null) {
+    if (finished || !requests.has(requestId) ||
+        (!allowMissingExtraHeaders && !extraHeaders.has(requestId))) {
       return;
     }
     const request = requests.get(requestId);
@@ -67,33 +78,49 @@ async function main() {
     finished = true;
     clearTimeout(timer);
     const result = {
-      url: request.url,
+      url: url || request.url,
       method: request.method,
       headers,
     };
-    process.stdout.write(JSON.stringify(result));
-    socket.close();
+    process.stdout.write(JSON.stringify(result), () => process.exit(0));
   }
 
+  let networkEnableId;
   socket.addEventListener("open", () => {
-    send("Network.enable");
-    setTimeout(() => send("Page.navigate", { url: "https://chatgpt.com/" }), 200);
+    networkEnableId = send("Network.enable");
   });
   socket.addEventListener("message", (event) => {
     const message = JSON.parse(event.data);
-    if (message.method === "Network.requestWillBeSent") {
+    if (message.id === networkEnableId && networkEnableId !== undefined) {
+      if (message.error) fail("could not enable Chrome network events");
+      send("Page.reload");
+      setTimeout(() => {
+        fallbackReady = true;
+        if (fallbackId) finish(fallbackId, true, FALLBACK_LIST_URL);
+      }, Number(process.env.CHATGPT_WEB_AUTH_FALLBACK_MS || "5000"));
+    } else if (message.method === "Network.requestWillBeSent") {
       const { requestId, request } = message.params;
       if (isTarget(request)) {
         requests.set(requestId, request);
         finish(requestId);
+        if (!finished) setTimeout(() => finish(requestId, true), 350);
+      } else if (isFallback(request)) {
+        requests.set(requestId, request);
+        fallbackIds.add(requestId);
+        setTimeout(() => {
+          fallbackId = fallbackId || requestId;
+          if (fallbackReady) finish(fallbackId, true, FALLBACK_LIST_URL);
+        }, 350);
       }
     } else if (message.method === "Network.requestWillBeSentExtraInfo") {
       const { requestId, headers } = message.params;
       extraHeaders.set(requestId, headers);
-      finish(requestId);
+      if (!fallbackIds.has(requestId)) finish(requestId);
     }
   });
-  socket.addEventListener("error", () => fail("lost the Chrome debugger connection"));
+  socket.addEventListener("error", () => {
+    if (!finished) fail("lost the Chrome debugger connection");
+  });
 }
 
 function isTarget(request) {
@@ -106,5 +133,15 @@ function isTarget(request) {
   }
 }
 
-module.exports = { isTarget };
+function isFallback(request) {
+  try {
+    const url = new URL(request.url);
+    return request.method === "GET" && url.origin === "https://chatgpt.com" &&
+      url.pathname === "/backend-api/me";
+  } catch (_error) {
+    return false;
+  }
+}
+
+module.exports = { isTarget, isFallback };
 if (require.main === module) main().catch((error) => fail(error.message));

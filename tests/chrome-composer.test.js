@@ -77,6 +77,20 @@ test("an existing draft, even one restored late, is never touched", async () => 
   }
 });
 
+test("clearDraft clears a leftover draft once, then sends", async () => {
+  const f = fakePage({ text: "leftover from a failed send" });
+  f.page.clear = async () => { f.s.actions.push("clear"); f.s.editor.text = ""; };
+  await run(f, { clearDraft: true });
+  assert.deepEqual(f.s.actions, ["clear", "focus", "insert", "click"]);
+});
+
+test("clearDraft gives up on a draft that keeps coming back", async () => {
+  const f = fakePage({ text: "draft" });
+  f.page.clear = async () => { f.s.actions.push("clear"); };
+  await assert.rejects(run(f, { clearDraft: true }), /existing draft; it was left untouched/);
+  assert.deepEqual(f.s.actions, ["clear", "clear"]);
+});
+
 test("a dropped insertion is retyped only into an empty replacement, bounded", async () => {
   const once = fakePage();
   once.s.hooks.insert = () => { once.s.hooks.insert = null; once.s.replace(); };
