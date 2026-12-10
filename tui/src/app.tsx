@@ -837,10 +837,11 @@ export function App(props: AppProps) {
 
   const prompt = (
     <box width="100%" visible={!findOpen()}>
-      <box width="100%" border={["left"]} customBorderChars={{ ...SPLIT, bottomLeft: "╹" }} borderColor={renaming() ? color.warning : color.border}>
+      <box width="100%" border={["left"]} customBorderChars={{ ...SPLIT, bottomLeft: "╹" }} borderColor={renaming() ? color.warning : color.agent}>
         <box
           paddingLeft={gutter()}
           paddingRight={gutter()}
+          backgroundColor={theme() === "black" ? color.promptBg : undefined}
           flexShrink={0}
           flexGrow={1}
           width="100%"
@@ -883,8 +884,8 @@ export function App(props: AppProps) {
           />
         </box>
       </box>
-      {/* footer: status or chat title on the left, model in the middle, keys on the right */}
-      <box width="100%" flexDirection="row" gap={2} height={1} visible={!answersOnly()}>
+      {/* footer, aligned with the input text: chat title or status on the left, model on the right */}
+      <box width="100%" flexDirection="row" gap={2} height={1} paddingLeft={1 + gutter()} paddingRight={gutter()} visible={!answersOnly()}>
         <box flexDirection="row" flexGrow={1} flexBasis={0} flexShrink={1} minWidth={0} gap={1}>
           <Show
             when={busy() || status()}
@@ -915,7 +916,7 @@ export function App(props: AppProps) {
             </Show>
           </Show>
         </box>
-        {/* middle: model effort (click to change), attached files */}
+        {/* model effort (click to change), attached files */}
         <box flexDirection="row" flexShrink={1} minWidth={0} gap={1}>
           <Show when={renaming()}>
             <text selectable={false} flexShrink={0} fg={color.warning}>Rename</text>
@@ -935,8 +936,9 @@ export function App(props: AppProps) {
             <text selectable={false} flexShrink={0} fg={color.muted}>{inputOverflow()}</text>
           </Show>
         </box>
-        <box flexDirection="row" flexGrow={1} flexBasis={0} flexShrink={1} minWidth={0} justifyContent="flex-end" gap={2}>
-          <Show when={width() >= 96 || (!hasMessages() && width() >= 72)}>
+        {/* key hints only on an empty start screen: in a chat or a draft they are clutter */}
+        <box flexDirection="row" flexShrink={0} gap={2} visible={!hasMessages() && !draft()}>
+          <Show when={width() >= 72}>
             <box onMouseUp={() => openChats()}><text selectable={false} fg={color.text}>ctrl+r <span style={{ fg: color.muted }}>chats</span></text></box>
           </Show>
           <Show when={width() >= 36}>
