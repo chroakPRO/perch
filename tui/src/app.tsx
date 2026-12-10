@@ -841,7 +841,6 @@ export function App(props: AppProps) {
         <box
           paddingLeft={gutter()}
           paddingRight={gutter()}
-          paddingTop={1}
           flexShrink={0}
           flexGrow={1}
           width="100%"
@@ -883,7 +882,7 @@ export function App(props: AppProps) {
             }}
           />
           {/* metadata row: Agent · model effort (click to change) */}
-          <box flexDirection="row" flexShrink={0} paddingTop={1} gap={1}>
+          <box flexDirection="row" flexShrink={0} gap={1}>
             <text selectable={false} flexShrink={0} fg={renaming() ? color.warning : color.text}>{renaming() ? "Rename" : "ChatGPT"}</text>
             <box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} minWidth={0} onMouseUp={() => (dialog() === "model" ? setDialog(null) : openModel())}>
               <text selectable={false} flexShrink={0} fg={color.muted}>·</text>
@@ -903,8 +902,6 @@ export function App(props: AppProps) {
           </box>
         </box>
       </box>
-      {/* bottom cap: ╹ under the bar, as on the find bar */}
-      <box height={1} border={["left"]} borderColor={renaming() ? color.warning : color.border} customBorderChars={{ ...EMPTY_BORDER, vertical: "╹" }} />
       {/* footer: status or chat title on the left, keys on the right */}
       <box width="100%" flexDirection="row" justifyContent="space-between" gap={2} height={1} visible={!answersOnly()}>
         <box flexDirection="row" flexGrow={1} flexShrink={1} minWidth={0} gap={1}>
