@@ -8,6 +8,7 @@ import { testRender } from "@opentui/solid"
 // A stand-in daemon that lists four chats and opens whichever is asked for.
 process.env.CHATGPT_WEB_BIN = "/usr/bin/false"
 process.env.XDG_RUNTIME_DIR = mkdtempSync(`${tmpdir()}/home-test-`)
+process.env.XDG_DATA_HOME = mkdtempSync(`${tmpdir()}/home-data-`) // not your real settings
 const { socketPath } = await import("../src/backend")
 const { App } = await import("../src/app")
 

@@ -1,7 +1,7 @@
 // Talks to the existing Python service (daemon socket) and the chatgpt-web CLI.
 // Nothing here logs request or response bodies.
 
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -127,6 +127,29 @@ export async function ensureService(): Promise<void> {
 /** Start the signed-in Chrome if needed and minimize its window. */
 export async function ensureBrowser(): Promise<void> {
   await runCli(["browser"], 30_000)
+}
+
+export type Theme = "black" | "transparent"
+/** full: the whole chat. answers: only ChatGPT's answers, for a small window. */
+export type View = "full" | "answers"
+export interface Settings { theme: Theme; view: View }
+const SETTINGS_FILE = () => join(dataRoot(), "tui-settings.json")
+
+/** Saved display settings; black and the full view unless changed. */
+export function readSettings(): Settings {
+  let saved: Record<string, unknown> = {}
+  try {
+    saved = JSON.parse(readFileSync(SETTINGS_FILE(), "utf8"))
+  } catch {}
+  return {
+    theme: saved.theme === "transparent" ? "transparent" : "black",
+    view: saved.view === "answers" ? "answers" : "full",
+  }
+}
+
+export function saveSettings(change: Partial<Settings>): void {
+  mkdirSync(dataRoot(), { recursive: true })
+  writeFileSync(SETTINGS_FILE(), JSON.stringify({ ...readSettings(), ...change }) + "\n")
 }
 
 const LEVELS_FILE = () => join(dataRoot(), "thinking-levels.json")

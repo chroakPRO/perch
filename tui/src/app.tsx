@@ -16,6 +16,7 @@ import { findMatches, highlightSpans, matchRanges } from "./find"
 import { RGBA, TextAttributes, type BoxRenderable } from "@opentui/core"
 import type { SyntaxStyle } from "@opentui/core"
 
+const TRANSPARENT = RGBA.fromInts(0, 0, 0, 0)
 const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 const COMMANDS: [string, string][] = [
   ["/new", "Start a new chat"],
@@ -23,6 +24,8 @@ const COMMANDS: [string, string][] = [
   ["/model", "Choose model and thinking"],
   ["/rename", "Rename this chat"],
   ["/copy", "Copy the last answer"],
+  ["/theme", "Switch black or transparent background"],
+  ["/mode", "Answers only, for a small window"],
   ["/find", "Find in this chat (Ctrl+F)"],
   ["/reload", "Reload this chat from ChatGPT"],
   ["/restart", "Restart the app to load new code (F5)"],
@@ -65,6 +68,7 @@ export function App(props: AppProps) {
   const [findQuery, setFindQuery] = createSignal("")
   const [findIndex, setFindIndex] = createSignal(0)
   const messageBoxes: (BoxRenderable | undefined)[] = []
+  let composerBox: BoxRenderable | undefined
   // What part of a long draft is visible: first line, rows shown, total rows.
   const [inputView, setInputView] = createSignal({ top: 0, visible: 1, total: 1 })
   const [chats, setChats] = createSignal<api.ConversationSummary[]>([])
@@ -102,6 +106,51 @@ export function App(props: AppProps) {
   }
   renderer.on("focus", onTerminalFocus)
   onCleanup(() => renderer.off("focus", onTerminalFocus))
+  const settings = api.readSettings()
+  const [theme, setThemeSignal] = createSignal(settings.theme)
+  const [view, setViewSignal] = createSignal(settings.view)
+  const answersOnly = () => view() === "answers"
+  // Answers only: the input is tucked away until the bottom strip is hovered
+  // or clicked, or you type. Clicked or typed into, it stays until sent,
+  // Esc, or the window loses focus; hovered, it goes when the mouse leaves.
+  const [composerOpen, setComposerOpen] = createSignal(false)
+  let composerPinned = false
+  let composerHideTimer: ReturnType<typeof setTimeout> | undefined
+  const [composerHeight, setComposerHeight] = createSignal(0)
+  const [composerRows, setComposerRows] = createSignal(0)
+  function openComposer(pin: boolean) {
+    clearTimeout(composerHideTimer)
+    if (pin) composerPinned = true
+    setComposerOpen(true)
+    if (pin) focusInput()
+  }
+  function closeComposer() {
+    clearTimeout(composerHideTimer)
+    composerPinned = false
+    setComposerOpen(false)
+  }
+  function leaveComposer() {
+    clearTimeout(composerHideTimer)
+    composerHideTimer = setTimeout(() => {
+      if (!composerPinned && !input?.plainText) setComposerOpen(false)
+    }, 700)
+  }
+  // Slide: step the visible rows toward the target a few frames at a time.
+  const composerTarget = () => (!answersOnly() || composerOpen() || findOpen() ? composerHeight() : 0)
+  let slide: ReturnType<typeof setInterval> | undefined
+  createEffect(() => {
+    const target = composerTarget()
+    clearInterval(slide)
+    slide = setInterval(() => {
+      const rows = composerRows()
+      if (rows === target) return clearInterval(slide)
+      const step = Math.max(1, Math.ceil(Math.abs(target - rows) / 3))
+      setComposerRows(rows < target ? Math.min(target, rows + step) : Math.max(target, rows - step))
+    }, 16)
+  })
+  const onTerminalBlur = () => { if (!input?.plainText) closeComposer() }
+  renderer.on("blur", onTerminalBlur)
+  onCleanup(() => { renderer.off("blur", onTerminalBlur); clearInterval(slide); clearTimeout(composerHideTimer) })
 
   function flash(text: string, error = false) {
     setNotice({ text, error })
@@ -305,7 +354,8 @@ export function App(props: AppProps) {
       if (index >= 0 && !select) setModelCursor(index)
       if (select || effort) flash(`${state.selected} · ${state.effort}`)
     } catch (error) {
-      flash((error as Error).message, true)
+      // Answers only: a background check failing is not worth covering an answer.
+      if (select || effort || !answersOnly()) flash((error as Error).message, true)
     } finally {
       setModelBusy(false)
     }
@@ -475,6 +525,15 @@ export function App(props: AppProps) {
     await copyText(last.text, "Copied the last answer")
   }
 
+  function setTheme(argument: string) {
+    const next = argument === "black" || argument === "transparent" ? argument
+      : argument ? null : theme() === "black" ? "transparent" : "black"
+    if (!next) return flash("Use /theme black or /theme transparent", true)
+    setThemeSignal(next)
+    api.saveSettings({ theme: next })
+    flash(next === "black" ? "Black background" : "Transparent background")
+  }
+
   /** Quit with RESTART_CODE; index.tsx starts a fresh copy that reopens this chat. */
   function restart() {
     const file = process.env.CHATGPT_TUI_RESTART_FILE
@@ -484,6 +543,16 @@ export function App(props: AppProps) {
     process.exitCode = RESTART_CODE
     renderer.destroy()
     setTimeout(() => process.exit(RESTART_CODE), 500).unref()
+  }
+
+  function setView(argument: string) {
+    const next = argument === "full" || argument === "answers" ? argument
+      : argument ? null : answersOnly() ? "full" : "answers"
+    if (!next) return flash("Use /mode answers or /mode full", true)
+    closeComposer()
+    setViewSignal(next)
+    api.saveSettings({ view: next })
+    flash(next === "answers" ? "Answers only: hover the bottom line to ask" : "Full view")
   }
 
   function runCommand(command: string) {
@@ -500,6 +569,8 @@ export function App(props: AppProps) {
       case "/copy": return void copyLast()
       case "/find": if (argument) setFindQuery(argument); return openFind()
       case "/reload": return chat.id ? void openConversation(chat.id) : flash("Nothing to reload", true)
+      case "/theme": return setTheme(argument)
+      case "/mode": return setView(argument)
       case "/help": return openHelp()
       case "/restart": return restart()
       case "/exit": case "/quit": return renderer.destroy()
@@ -516,7 +587,8 @@ export function App(props: AppProps) {
   // ---------- find ----------
 
   const displayTexts = createMemo(() =>
-    chat.messages.map((message) => message.role === "assistant" ? widgetsAsText(cleanAnnotations(message.text)) : message.text))
+    chat.messages.map((message) => message.role === "assistant" ? widgetsAsText(cleanAnnotations(message.text))
+      : answersOnly() ? "" : message.text))
   const matches = createMemo(() => (findOpen() ? findMatches(displayTexts(), findQuery()) : []))
   const activeFind = () => (findOpen() ? findQuery() : "")
 
@@ -668,6 +740,7 @@ export function App(props: AppProps) {
       return
     }
     if (key.name === "escape" && renaming()) { setRenaming(false); input?.clear(); setDraft("") }
+    else if (key.name === "escape" && answersOnly() && composerOpen() && !input?.plainText) closeComposer()
     if (key.name === "pageup") { key.preventDefault(); scroll?.scrollBy(-Math.max(1, (scroll.height ?? 10) - 2)) }
     if (key.name === "pagedown") { key.preventDefault(); scroll?.scrollBy(Math.max(1, (scroll.height ?? 10) - 2)) }
   })
@@ -722,7 +795,7 @@ export function App(props: AppProps) {
 
   const hasMessages = () => chat.messages.length > 0
   const narrow = () => width() < 44
-  const gutter = () => (narrow() ? 1 : 2)
+  const gutter = () => (narrow() || answersOnly() ? 1 : 2)
   const modelName = () => model()?.selected || (modelBusy() ? "…" : "")
   const effortName = () => model()?.effort || ""
   const [copiedAnswer, setCopiedAnswer] = createSignal(-1)
@@ -796,7 +869,7 @@ export function App(props: AppProps) {
               { name: "return", meta: true, action: "newline" },
               { name: "j", ctrl: true, action: "newline" },
             ]}
-            onSubmit={submit}
+            onSubmit={() => { submit(); if (!input?.plainText) closeComposer() }}
             onCursorChange={measureInput}
             onMouseScroll={measureInput}
             onSizeChange={measureInput}
@@ -805,6 +878,7 @@ export function App(props: AppProps) {
               measureInput()
               setDraft(input?.plainText ?? "")
               if (!input?.plainText) setAttached([])
+              else if (answersOnly()) openComposer(true)
               setCommandCursor(0)
             }}
           />
@@ -832,7 +906,7 @@ export function App(props: AppProps) {
       {/* bottom cap: ╹ under the bar, as on the find bar */}
       <box height={1} border={["left"]} borderColor={renaming() ? color.warning : color.border} customBorderChars={{ ...EMPTY_BORDER, vertical: "╹" }} />
       {/* footer: status or chat title on the left, keys on the right */}
-      <box width="100%" flexDirection="row" justifyContent="space-between" gap={2} height={1}>
+      <box width="100%" flexDirection="row" justifyContent="space-between" gap={2} height={1} visible={!answersOnly()}>
         <box flexDirection="row" flexGrow={1} flexShrink={1} minWidth={0} gap={1}>
           <Show
             when={busy() || status()}
@@ -876,9 +950,9 @@ export function App(props: AppProps) {
   )
 
   return (
-    <box flexDirection="column" width="100%" height="100%" backgroundColor={color.background} paddingLeft={gutter()} paddingRight={gutter()} paddingBottom={1}>
+    <box flexDirection="column" width="100%" height="100%" backgroundColor={theme() === "black" ? color.background : TRANSPARENT} paddingLeft={gutter()} paddingRight={gutter()} paddingBottom={answersOnly() ? 0 : 1}>
       {/* home: logo above the prompt, like OpenCode's Home route */}
-      <Show when={!hasMessages()}>
+      <Show when={!hasMessages() && !answersOnly()}>
         <box flexGrow={1} minHeight={0} />
         <box height={3} minHeight={0} flexShrink={1} />
         <box flexShrink={0} alignItems="center"><Logo /></box>
@@ -888,8 +962,8 @@ export function App(props: AppProps) {
       {/* transcript */}
       <scrollbox
         ref={(element: ScrollBoxRenderable) => (scroll = element)}
-        visible={hasMessages()}
-        flexGrow={hasMessages() ? 1 : 0}
+        visible={hasMessages() || answersOnly()}
+        flexGrow={hasMessages() || answersOnly() ? 1 : 0}
         minHeight={0}
         stickyScroll
         stickyStart="bottom"
@@ -897,7 +971,7 @@ export function App(props: AppProps) {
       >
         <For each={chat.messages}>
           {(message, index) => (
-            <box flexDirection="column" marginTop={1} flexShrink={0} ref={(element: BoxRenderable) => (messageBoxes[index()] = element)}>
+            <box flexDirection="column" marginTop={1} flexShrink={0} visible={!(answersOnly() && message.role === "user")} ref={(element: BoxRenderable) => (messageBoxes[index()] = element)}>
               <Show
                 when={message.role === "user"}
                 fallback={
@@ -905,12 +979,12 @@ export function App(props: AppProps) {
                     <Show
                       when={message.text}
                       fallback={
-                        <box paddingLeft={3}>
+                        <box paddingLeft={answersOnly() ? 0 : 3}>
                           <text selectable={false} fg={color.muted}><span style={{ fg: color.agent }}>{spinner()}</span> {status() || "Thinking"}</text>
                         </box>
                       }
                     >
-                      <box paddingLeft={3} flexShrink={0}>
+                      <box paddingLeft={answersOnly() ? 0 : 3} flexShrink={0}>
                         <AssistantMessage
                           text={cleanAnnotations(message.text)}
                           streaming={index() === streamingIndex()}
@@ -921,7 +995,7 @@ export function App(props: AppProps) {
                         />
                       </box>
                       {/* AssistantFooter: Agent · model · duration, and a Copy button */}
-                      <Show when={index() !== streamingIndex()}>
+                      <Show when={index() !== streamingIndex() && !answersOnly()}>
                         <box paddingLeft={3} marginTop={1} flexDirection="row">
                           <text selectable={false} flexGrow={1} wrapMode="none" truncate>
                             <span style={{ fg: message.meta?.interrupted ? color.muted : color.agent }}>ChatGPT</span>
@@ -991,15 +1065,50 @@ export function App(props: AppProps) {
         </box>
       </Show>
 
-      <box width="100%" alignItems="center" flexShrink={0} marginTop={1}>
-        <box width="100%" maxWidth={hasMessages() ? undefined : 75}>
+      <box
+        width="100%"
+        alignItems="center"
+        justifyContent="flex-end"
+        flexShrink={0}
+        marginTop={answersOnly() && !composerRows() ? 0 : 1}
+        height={answersOnly() ? composerRows() : "auto"}
+        overflow="hidden"
+        onMouseOver={() => answersOnly() && openComposer(false)}
+        onMouseOut={() => answersOnly() && leaveComposer()}
+      >
+        <box
+          ref={(element: BoxRenderable) => (composerBox = element)}
+          width="100%"
+          flexShrink={0}
+          maxWidth={hasMessages() || answersOnly() ? undefined : 75}
+          onSizeChange={() => setComposerHeight(composerBox?.height ?? 0)}
+        >
           {prompt}
           <Show when={findOpen()}>{findBar}</Show>
         </box>
       </box>
 
+      {/* answers only: one quiet line, status when there is one; hover or click it to ask */}
+      <Show when={answersOnly()}>
+        <box
+          width="100%"
+          flexDirection="row"
+          gap={1}
+          height={1}
+          flexShrink={0}
+          onMouseOver={() => openComposer(false)}
+          onMouseOut={leaveComposer}
+          onMouseUp={() => openComposer(true)}
+        >
+          <text selectable={false} flexShrink={0} fg={busy() ? color.agent : color.faint}>{busy() ? spinner() : "›"}</text>
+          <text selectable={false} flexGrow={1} minWidth={0} fg={color.muted} wrapMode="none" truncate>
+            {busy() ? `${status() || "Thinking"} · ${elapsed()}` : status()}
+          </text>
+        </box>
+      </Show>
+
       {/* home: the latest chats under the prompt; ↓ or click to reopen one */}
-      <Show when={!hasMessages() && !findOpen() && recentChats().length > 0 && dimensions().height >= 20}>
+      <Show when={!hasMessages() && !answersOnly() && !findOpen() && recentChats().length > 0 && dimensions().height >= 20}>
         <box width="100%" alignItems="center" flexShrink={0} marginTop={1}>
           <box width="100%" maxWidth={75} flexDirection="column">
             <box flexDirection="row" paddingLeft={3} marginBottom={1}>
@@ -1045,7 +1154,7 @@ export function App(props: AppProps) {
         </box>
       </Show>
 
-      <Show when={!hasMessages()}>
+      <Show when={!hasMessages() && !answersOnly()}>
         <box flexGrow={1} minHeight={0} />
       </Show>
 
