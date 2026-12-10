@@ -110,7 +110,7 @@ test("typing leaves the recent list and goes into the input", async () => {
   await new Promise((resolve) => setTimeout(resolve, 50))
   await setup.renderOnce()
   const frame = setup.captureCharFrame()
-  expect(frame).toContain("┃  hi")
+  expect(frame).toContain("› hi")
   expect(frame).toMatch(/Recent chats\s+↓ pick/)
   setup.renderer.destroy()
 })

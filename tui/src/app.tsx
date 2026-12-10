@@ -837,20 +837,22 @@ export function App(props: AppProps) {
 
   const prompt = (
     <box width="100%" visible={!findOpen()}>
-      {/* full-height bar and fill, like the user message box */}
+      {/* a filled field led by a › chevron: text, so it is always as tall as the row
+          (Rex draws a ┃ bar shorter than the row, which looked broken on one row) */}
       <box
         width="100%"
-        border={["left"]}
-        customBorderChars={SPLIT}
-        borderColor={renaming() ? color.warning : color.agent}
+        flexDirection="row"
+        paddingLeft={1}
         backgroundColor={theme() === "black" ? color.promptBg : undefined}
       >
+        <box width={gutter()} flexShrink={0}>
+          <text selectable={false} fg={renaming() ? color.warning : color.agent}>›</text>
+        </box>
         <box
-          paddingLeft={gutter()}
           paddingRight={gutter()}
-          flexShrink={0}
+          flexShrink={1}
           flexGrow={1}
-          width="100%"
+          minWidth={0}
           onMouseDown={() => input?.focus()}
         >
           <textarea

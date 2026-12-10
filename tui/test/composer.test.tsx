@@ -15,12 +15,13 @@ test("long input wraps inside the composer and keeps the model control visible",
   const frame = setup.captureCharFrame()
   if (process.env.SHOW_FRAME) console.log(frame)
   const lines = frame.split("\n")
-  const first = lines.findIndex((line) => line.includes("┃  lk21"))
+  const first = lines.findIndex((line) => line.includes("› lk21"))
   expect(first).toBeGreaterThan(-1)
   expect(frame).toContain("choose model")
+  const end = lines.findIndex((line) => line.includes("words to wrap here"))
+  expect(end).toBeGreaterThan(first)
   // Every composer row stays inside the pane, right padding included.
-  for (const line of lines.filter((line) => line.includes("┃"))) expect(line.trimEnd().length).toBeLessThanOrEqual(42)
-  expect(frame).toContain("words to wrap here")
+  for (const line of lines.slice(first, end + 1)) expect(line.trimEnd().length).toBeLessThanOrEqual(42)
   setup.renderer.destroy()
 })
 
@@ -34,7 +35,7 @@ test("Cmd+A selects everything in the input box (kitty keyboard terminals)", asy
   await setup.renderOnce()
   const frame = setup.captureCharFrame()
   expect(frame).not.toContain("first draft")
-  expect(frame).toMatch(/┃  x\s/)
+  expect(frame).toMatch(/› x\s/)
   setup.renderer.destroy()
 })
 
