@@ -748,7 +748,7 @@ export function App(props: AppProps) {
 
   const prompt = (
     <box width="100%" visible={!findOpen()}>
-      <box width="100%" border={["left"]} customBorderChars={{ ...SPLIT, bottomLeft: "╹" }} borderColor={renaming() ? color.warning : color.agent}>
+      <box width="100%" border={["left"]} customBorderChars={{ ...SPLIT, bottomLeft: "╹" }} borderColor={renaming() ? color.warning : color.border}>
         <box
           paddingLeft={gutter()}
           paddingRight={gutter()}
@@ -756,7 +756,6 @@ export function App(props: AppProps) {
           flexShrink={0}
           flexGrow={1}
           width="100%"
-          backgroundColor={color.promptBg}
           onMouseDown={() => input?.focus()}
         >
           <textarea
@@ -768,7 +767,7 @@ export function App(props: AppProps) {
             placeholderColor={color.muted}
             textColor={color.text}
             focusedTextColor={color.text}
-            backgroundColor={color.promptBg}
+            backgroundColor="transparent"
             focusedBackgroundColor="transparent"
             cursorColor={color.text}
             wrapMode="word"
@@ -795,7 +794,7 @@ export function App(props: AppProps) {
           />
           {/* metadata row: Agent · model effort (click to change) */}
           <box flexDirection="row" flexShrink={0} paddingTop={1} gap={1}>
-            <text selectable={false} flexShrink={0} fg={renaming() ? color.warning : color.agent}>{renaming() ? "Rename" : "ChatGPT"}</text>
+            <text selectable={false} flexShrink={0} fg={renaming() ? color.warning : color.text}>{renaming() ? "Rename" : "ChatGPT"}</text>
             <box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} minWidth={0} onMouseUp={() => (dialog() === "model" ? setDialog(null) : openModel())}>
               <text selectable={false} flexShrink={0} fg={color.muted}>·</text>
               <text selectable={false} flexShrink={1} minWidth={0} wrapMode="none" truncate fg={modelName() ? color.text : color.muted}>
@@ -814,10 +813,8 @@ export function App(props: AppProps) {
           </box>
         </box>
       </box>
-      {/* bottom cap: ╹ under the bar, ▀ under the panel */}
-      <box height={1} border={["left"]} borderColor={renaming() ? color.warning : color.agent} customBorderChars={{ ...EMPTY_BORDER, vertical: "╹" }}>
-        <box height={1} border={["bottom"]} borderColor={color.promptBg} customBorderChars={{ ...EMPTY_BORDER, horizontal: "▀" }} />
-      </box>
+      {/* bottom cap: ╹ under the bar, as on the find bar */}
+      <box height={1} border={["left"]} borderColor={renaming() ? color.warning : color.border} customBorderChars={{ ...EMPTY_BORDER, vertical: "╹" }} />
       {/* footer: status or chat title on the left, keys on the right */}
       <box width="100%" flexDirection="row" justifyContent="space-between" gap={2} height={1}>
         <box flexDirection="row" flexGrow={1} flexShrink={1} minWidth={0} gap={1}>
@@ -989,7 +986,7 @@ export function App(props: AppProps) {
       <Show when={!hasMessages() && !findOpen() && recentChats().length > 0 && dimensions().height >= 20}>
         <box width="100%" alignItems="center" flexShrink={0} marginTop={1}>
           <box width="100%" maxWidth={75} flexDirection="column">
-            <box flexDirection="row" paddingLeft={3} paddingRight={2} marginBottom={1}>
+            <box flexDirection="row" paddingLeft={3} marginBottom={1}>
               <text selectable={false} flexGrow={1} fg={color.muted}>Recent chats</text>
               <Show when={width() >= 44}>
                 <text selectable={false} flexShrink={0} fg={color.text}>
@@ -1011,7 +1008,7 @@ export function App(props: AppProps) {
                     onMouseOut={() => setRecentCursor((at) => (at === index() ? -1 : at))}
                     onMouseUp={() => { setRecentCursor(-1); void openConversation(item.id) }}
                   >
-                    <box flexDirection="row" gap={2} paddingLeft={2} paddingRight={2}>
+                    <box flexDirection="row" gap={2} paddingLeft={2}>
                       <text
                         selectable={false}
                         flexGrow={1}
