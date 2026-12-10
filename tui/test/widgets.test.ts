@@ -139,3 +139,8 @@ Done.`
 test("a WritingBlock inside inline code stays", () => {
   expect(renderWidgets("Use `<WritingBlock>x</WritingBlock>` here.")).toBe("Use `<WritingBlock>x</WritingBlock>` here.")
 })
+
+test("a <CodeBlock> becomes a fenced code block, its body left untouched", () => {
+  const input = 'Hunt 4\n\n<CodeBlock language="kusto">DeviceNetworkEvents\n| where Timestamp > ago(14d)\n| where Name in~ ("<box>", "cmd.exe")\n| order by Connections desc</CodeBlock>\n\nThis query needs baselining.'
+  expect(renderWidgets(input)).toBe('Hunt 4\n\n```kusto\nDeviceNetworkEvents\n| where Timestamp > ago(14d)\n| where Name in~ ("<box>", "cmd.exe")\n| order by Connections desc\n```\n\nThis query needs baselining.')
+})

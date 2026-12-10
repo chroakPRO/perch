@@ -1,7 +1,19 @@
-import { expect, test } from "bun:test"
+import { afterAll, beforeEach, expect, test } from "bun:test"
 import { testRender } from "@opentui/solid"
 
-// Point the backend at a stub so the app makes no real calls.
+// Point the backend at a stub so the app makes no real calls, and keep its
+// settings in a scratch directory: never the user's real tui-settings.json.
+const data = (await import("node:fs")).mkdtempSync(`${(await import("node:os")).tmpdir()}/gpt-tui-composer-`)
+// This process runs every test file: set ours per test, and leave it as found.
+const before = { data: process.env.XDG_DATA_HOME, bin: process.env.CHATGPT_WEB_BIN }
+beforeEach(() => {
+  process.env.XDG_DATA_HOME = data
+  process.env.CHATGPT_WEB_BIN = "/usr/bin/false"
+})
+afterAll(() => {
+  process.env.XDG_DATA_HOME = before.data
+  process.env.CHATGPT_WEB_BIN = before.bin
+})
 process.env.CHATGPT_WEB_BIN = "/usr/bin/false"
 process.env.XDG_RUNTIME_DIR = "/nonexistent-chatgpt-web-test"
 const { App } = await import("../src/app")
@@ -18,7 +30,7 @@ test("long input wraps inside the composer and keeps the model control visible",
   const first = lines.findIndex((line) => line.includes("› lk21"))
   expect(first).toBeGreaterThan(-1)
   expect(frame).toContain("choose model")
-  const end = lines.findIndex((line) => line.includes("words to wrap here"))
+  const end = lines.findIndex((line, index) => index > first && /\bhere\b/.test(line))
   expect(end).toBeGreaterThan(first)
   // Every composer row stays inside the pane, right padding included.
   for (const line of lines.slice(first, end + 1)) expect(line.trimEnd().length).toBeLessThanOrEqual(42)

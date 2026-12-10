@@ -34,6 +34,12 @@ type Scope = Record<string, unknown>
 
 /** Replace widget templates in prose (never inside code fences) with markdown. */
 export function renderWidgets(input: string): string {
+  // ChatGPT's <CodeBlock> is a fenced block; convert it first so its body is code, never widget markup.
+  input = input.replace(/<CodeBlock\b([^>]*)>\n?([^]*?)\n?<\/CodeBlock>/g, (_match, attributes: string, body: string) => {
+    const language = /\blanguage\s*=\s*["']([\w+#.-]*)["']/.exec(attributes)?.[1] ?? ""
+    const fence = body.includes("```") ? "~~~~" : "```"
+    return `${fence}${language}\n${body}\n${fence}`
+  })
   if (!/<(card|box|row|grid|checkbox|badge|caption|title|Cite|svg|AsyncImage|WritingBlock)\b|\{[#@]/i.test(input)) return input
   const parts = input.split(/(^[ \t]*(?:```|~~~)[^\n]*\n[^]*?^[ \t]*(?:```|~~~)[ \t]*$)/m)
   return parts.map((part, index) => (index % 2 ? part : renderProse(part))).join("")

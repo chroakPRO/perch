@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import { useKeyboard, useRenderer, useSelectionHandler, useTerminalDimensions } from "@opentui/solid"
 import type { KeyEvent, PasteEvent, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
@@ -39,6 +39,9 @@ export interface AppProps {
   resume: boolean
   conversationId?: string
 }
+
+/** What the answers are signed with: a friendlier name than the product's. */
+const AGENT_NAME = "Gippity"
 
 export function App(props: AppProps) {
   const renderer = useRenderer()
@@ -170,12 +173,14 @@ export function App(props: AppProps) {
     // entry per wrapped screen line; the textarea's own height/virtualLineCount
     // do not track its layout here.
     setTimeout(() => {
-      if (!input) return
+      if (!input || input.isDestroyed) return
       const total = Math.max(1, input.lineInfo?.lineStartCols?.length ?? 1)
       const visible = Math.min(inputMaxRows(), total)
       setInputView({ top: Math.min(input.scrollY, Math.max(0, total - visible)), visible, total })
     }, 0)
-  }
+  }  // The status or model beside the input sets its width: re-wrap when it changes.
+  createEffect(on(() => [modelName(), effortName(), busy(), status(), inputOverflow(), draftImages()], () => measureInput(), { defer: true }))
+
 
   // Pasted image paths in the draft; they are attached when it is sent.
   // Pasted files show as tags like [Image #1]; each maps back to its path.
@@ -837,22 +842,34 @@ export function App(props: AppProps) {
 
   const prompt = (
     <box width="100%" visible={!findOpen()}>
+      {/* the chat's name, centered in the empty field; typing hides it (click opens chats) */}
+      <Show when={hasMessages() && !draft() && !busy() && !status() && !renaming()}>
+        <box position="absolute" top={theme() === "black" ? 1 : 0} left={0} width="100%" height={1} zIndex={1} flexDirection="row" justifyContent="center">
+          <box maxWidth={Math.max(0, width() - 50)} onMouseUp={() => openChats()}>
+            <text selectable={false} fg={color.muted} wrapMode="none" truncate>{chat.title}</text>
+          </box>
+        </box>
+      </Show>
+      {/* half-row bands of the field color above and below: breathing room around the text */}
+      <Show when={theme() === "black"}>
+        <text selectable={false} width="100%" wrapMode="none" fg={color.promptBg}>{"▄".repeat(Math.max(0, width()))}</text>
+      </Show>
       {/* a filled field led by a › chevron: text, so it is always as tall as the row
           (Rex draws a ┃ bar shorter than the row, which looked broken on one row) */}
       <box
         width="100%"
         flexDirection="row"
         paddingLeft={1}
+        paddingRight={gutter()}
         backgroundColor={theme() === "black" ? color.promptBg : undefined}
       >
         <box width={gutter()} flexShrink={0}>
           <text selectable={false} fg={renaming() ? color.warning : color.agent}>›</text>
         </box>
         <box
-          paddingRight={gutter()}
           flexShrink={1}
           flexGrow={1}
-          minWidth={0}
+          minWidth={8}
           onMouseDown={() => input?.focus()}
         >
           <textarea
@@ -891,21 +908,29 @@ export function App(props: AppProps) {
             }}
           />
         </box>
-      </box>
-      {/* footer, aligned with the input text: chat title or status on the left, model on the right */}
-      <box width="100%" flexDirection="row" gap={2} height={1} marginTop={1} paddingLeft={1 + gutter()} paddingRight={gutter()} visible={!answersOnly()}>
-        <box flexDirection="row" flexGrow={1} flexBasis={0} flexShrink={1} minWidth={0} gap={1}>
-          <Show
-            when={busy() || status()}
-            fallback={
-              <Show when={hasMessages()}>
-                <box flexShrink={1} minWidth={0} onMouseUp={() => openChats()}>
-                  <text selectable={false} fg={color.muted} wrapMode="none" truncate>{chat.title}</text>
-                </box>
+        {/* right of the input: status while answering, otherwise model effort (click to change) */}
+        <box flexDirection="row" flexShrink={0} gap={1} marginLeft={2} visible={!answersOnly() || busy() || !!status()}>
+          <Show when={busy() || status()} fallback={<>
+            <Show when={renaming()}>
+              <text selectable={false} flexShrink={0} fg={color.warning}>Rename</text>
+            </Show>
+            {/* a draft taller than the box: its line counter takes the model's place */}
+            <box flexDirection="row" gap={1} flexShrink={1} minWidth={0} visible={!inputOverflow()} onMouseUp={() => (dialog() === "model" ? setDialog(null) : openModel())}>
+              <text selectable={false} flexShrink={1} minWidth={0} wrapMode="none" truncate fg={modelName() ? color.text : color.muted}>
+                {modelName() || "choose model"}
+              </text>
+              <Show when={effortName() && !narrow()}>
+                <text selectable={false} flexShrink={0} fg={color.muted}>{effortName()}</text>
               </Show>
-            }
-          >
-            <box marginLeft={1} flexShrink={0}><text selectable={false} fg={color.agent}>{spinner()}</text></box>
+            </box>
+            <Show when={draftImages()}>
+              <text selectable={false} flexShrink={0} fg={color.muted}>{`+${draftImages()} ${draftImages() === 1 ? "file" : "files"}`}</text>
+            </Show>
+            <Show when={inputOverflow()}>
+              <text selectable={false} flexShrink={0} fg={color.muted}>{inputOverflow()}</text>
+            </Show>
+          </>}>
+            <box flexShrink={0}><text selectable={false} fg={color.agent}>{spinner()}</text></box>
             <Show
               when={busy()}
               fallback={<text selectable={false} fg={color.muted}>{status()}</text>}
@@ -924,35 +949,18 @@ export function App(props: AppProps) {
             </Show>
           </Show>
         </box>
-        {/* model effort (click to change), attached files */}
-        <box flexDirection="row" flexShrink={1} minWidth={0} gap={1}>
-          <Show when={renaming()}>
-            <text selectable={false} flexShrink={0} fg={color.warning}>Rename</text>
-          </Show>
-          <box flexDirection="row" gap={1} flexShrink={1} minWidth={0} onMouseUp={() => (dialog() === "model" ? setDialog(null) : openModel())}>
-            <text selectable={false} flexShrink={1} minWidth={0} wrapMode="none" truncate fg={modelName() ? color.text : color.muted}>
-              {modelName() || "choose model"}
-            </text>
-            <Show when={effortName() && !narrow()}>
-              <text selectable={false} flexShrink={0} fg={color.muted}>{effortName()}</text>
-            </Show>
-          </box>
-          <Show when={draftImages()}>
-            <text selectable={false} flexShrink={0} fg={color.muted}>{`+${draftImages()} ${draftImages() === 1 ? "file" : "files"}`}</text>
-          </Show>
-          <Show when={inputOverflow()}>
-            <text selectable={false} flexShrink={0} fg={color.muted}>{inputOverflow()}</text>
-          </Show>
-        </box>
-        {/* key hints only on an empty start screen: in a chat or a draft they are clutter */}
-        <box flexDirection="row" flexShrink={0} gap={2} visible={!hasMessages() && !draft()}>
-          <Show when={width() >= 72}>
-            <box onMouseUp={() => openChats()}><text selectable={false} fg={color.text}>ctrl+r <span style={{ fg: color.muted }}>chats</span></text></box>
-          </Show>
-          <Show when={width() >= 36}>
-            <box onMouseUp={() => setDialog("help")}><text selectable={false} fg={color.text}>ctrl+p <span style={{ fg: color.muted }}>commands</span></text></box>
-          </Show>
-        </box>
+      </box>
+      <Show when={theme() === "black"}>
+        <text selectable={false} width="100%" wrapMode="none" fg={color.promptBg}>{"▀".repeat(Math.max(0, width()))}</text>
+      </Show>
+      {/* key hints only on an empty start screen: in a chat or a draft they are clutter */}
+      <box flexDirection="row" justifyContent="flex-end" gap={2} marginTop={1} paddingRight={gutter()} visible={!hasMessages() && !draft() && !answersOnly()}>
+        <Show when={width() >= 72}>
+          <box onMouseUp={() => openChats()}><text selectable={false} fg={color.text}>ctrl+r <span style={{ fg: color.muted }}>chats</span></text></box>
+        </Show>
+        <Show when={width() >= 36}>
+          <box onMouseUp={() => setDialog("help")}><text selectable={false} fg={color.text}>ctrl+p <span style={{ fg: color.muted }}>commands</span></text></box>
+        </Show>
       </box>
     </box>
   )
@@ -1006,7 +1014,7 @@ export function App(props: AppProps) {
                       <Show when={index() !== streamingIndex() && !answersOnly()}>
                         <box paddingLeft={3} marginTop={1} flexDirection="row">
                           <text selectable={false} flexGrow={1} wrapMode="none" truncate>
-                            <span style={{ fg: message.meta?.interrupted ? color.muted : color.agent }}>ChatGPT</span>
+                            <span style={{ fg: message.meta?.interrupted ? color.muted : color.agent }}>{AGENT_NAME}</span>
                             <Show when={message.meta?.model && width() >= 28}>
                               <span style={{ fg: color.muted }}> · {message.meta!.model}</span>
                             </Show>
