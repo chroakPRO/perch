@@ -881,30 +881,11 @@ export function App(props: AppProps) {
               setCommandCursor(0)
             }}
           />
-          {/* metadata row: Agent · model effort (click to change) */}
-          <box flexDirection="row" flexShrink={0} gap={1}>
-            <text selectable={false} flexShrink={0} fg={renaming() ? color.warning : color.text}>{renaming() ? "Rename" : "ChatGPT"}</text>
-            <box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} minWidth={0} onMouseUp={() => (dialog() === "model" ? setDialog(null) : openModel())}>
-              <text selectable={false} flexShrink={0} fg={color.muted}>·</text>
-              <text selectable={false} flexShrink={1} minWidth={0} wrapMode="none" truncate fg={modelName() ? color.text : color.muted}>
-                {modelName() || "choose model"}
-              </text>
-              <Show when={effortName() && !narrow()}>
-                <text selectable={false} flexShrink={0} fg={color.muted}>{effortName()}</text>
-              </Show>
-            </box>
-            <Show when={draftImages()}>
-              <text selectable={false} flexShrink={0} fg={color.muted}>{`+${draftImages()} ${draftImages() === 1 ? "file" : "files"}`}</text>
-            </Show>
-            <Show when={inputOverflow()}>
-              <text selectable={false} flexShrink={0} fg={color.muted}>{inputOverflow()}</text>
-            </Show>
-          </box>
         </box>
       </box>
-      {/* footer: status or chat title on the left, keys on the right */}
-      <box width="100%" flexDirection="row" justifyContent="space-between" gap={2} height={1} visible={!answersOnly()}>
-        <box flexDirection="row" flexGrow={1} flexShrink={1} minWidth={0} gap={1}>
+      {/* footer: status or chat title on the left, model in the middle, keys on the right */}
+      <box width="100%" flexDirection="row" gap={2} height={1} visible={!answersOnly()}>
+        <box flexDirection="row" flexGrow={1} flexBasis={0} flexShrink={1} minWidth={0} gap={1}>
           <Show
             when={busy() || status()}
             fallback={
@@ -934,8 +915,28 @@ export function App(props: AppProps) {
             </Show>
           </Show>
         </box>
-        <box flexDirection="row" flexShrink={0} gap={2}>
-          <Show when={width() >= 64 || (!hasMessages() && width() >= 50)}>
+        {/* middle: model effort (click to change), attached files */}
+        <box flexDirection="row" flexShrink={1} minWidth={0} gap={1}>
+          <Show when={renaming()}>
+            <text selectable={false} flexShrink={0} fg={color.warning}>Rename</text>
+          </Show>
+          <box flexDirection="row" gap={1} flexShrink={1} minWidth={0} onMouseUp={() => (dialog() === "model" ? setDialog(null) : openModel())}>
+            <text selectable={false} flexShrink={1} minWidth={0} wrapMode="none" truncate fg={modelName() ? color.text : color.muted}>
+              {modelName() || "choose model"}
+            </text>
+            <Show when={effortName() && !narrow()}>
+              <text selectable={false} flexShrink={0} fg={color.muted}>{effortName()}</text>
+            </Show>
+          </box>
+          <Show when={draftImages()}>
+            <text selectable={false} flexShrink={0} fg={color.muted}>{`+${draftImages()} ${draftImages() === 1 ? "file" : "files"}`}</text>
+          </Show>
+          <Show when={inputOverflow()}>
+            <text selectable={false} flexShrink={0} fg={color.muted}>{inputOverflow()}</text>
+          </Show>
+        </box>
+        <box flexDirection="row" flexGrow={1} flexBasis={0} flexShrink={1} minWidth={0} justifyContent="flex-end" gap={2}>
+          <Show when={width() >= 96 || (!hasMessages() && width() >= 72)}>
             <box onMouseUp={() => openChats()}><text selectable={false} fg={color.text}>ctrl+r <span style={{ fg: color.muted }}>chats</span></text></box>
           </Show>
           <Show when={width() >= 36}>
