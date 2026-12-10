@@ -1358,13 +1358,29 @@ def start_daemon(socket_path: Path, cdp_url: str) -> None:
     while time.monotonic() < deadline:
         if daemon_is_ready(socket_path):
             return
-        if process.poll() is not None:
+        if process.poll() is not None and not daemon_lock_held(socket_path):
             raise ChatGPTWebError(
                 "daemon failed to start; ensure the authenticated debugging browser is running"
             )
+        # A daemon that holds the lock is alive but busy: wait for it.
         time.sleep(0.1)
     process.terminate()
+    if daemon_lock_held(socket_path):
+        raise ChatGPTWebError("the chatgpt-web daemon is busy with a long request; try again shortly")
     raise ChatGPTWebError("timed out starting the chatgpt-web daemon")
+
+
+def daemon_lock_held(socket_path: Path) -> bool:
+    """True while a running daemon holds its lock (it may be busy, not dead)."""
+    try:
+        with open(socket_path.with_suffix(".lock"), "a+", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
 
 
 def chrome_is_ready(cdp_url: str) -> bool:

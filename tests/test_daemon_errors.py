@@ -65,3 +65,33 @@ class DaemonErrorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BusyDaemonTests(unittest.TestCase):
+    def test_a_busy_daemon_is_waited_for_not_reported_as_failed_to_start(self):
+        # A daemon holds the lock but is still finishing a long request, so the
+        # first ping gets no answer. A second daemon then exits at once (lock
+        # taken); that must not read as "daemon failed to start".
+        app = load_client_module()
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            path = Path(directory) / "daemon.sock"
+            lock = open(path.with_suffix(".lock"), "a+")
+            app.fcntl.flock(lock, app.fcntl.LOCK_EX | app.fcntl.LOCK_NB)
+
+            def serve_when_free():
+                time.sleep(0.5)  # the long request finishes
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+                    server.bind(str(path))
+                    server.listen(8)
+                    connection, _ = server.accept()
+                    with connection:
+                        app.receive_json(connection)
+                        app.send_json(connection, {"ok": True, "result": {"ready": True}})
+
+            threading.Thread(target=serve_when_free, daemon=True).start()
+            exited = type("Exited", (), {"poll": lambda self: 0, "terminate": lambda self: None})()
+            try:
+                with patch.object(app.subprocess, "Popen", return_value=exited):
+                    app.ensure_daemon(path, "http://127.0.0.1:1")
+            finally:
+                lock.close()
