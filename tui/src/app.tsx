@@ -5,6 +5,8 @@ import type { KeyEvent, PasteEvent, ScrollBoxRenderable, TextareaRenderable } fr
 import * as api from "./backend"
 import { cleanAnnotations, extractImages, IMAGE_FILE, relativeTime, tagAttachments, truncate } from "./text"
 import { basename } from "node:path"
+import { writeFileSync } from "node:fs"
+import { RESTART_CODE } from "./restart"
 import { WidgetView } from "./widget-view"
 import { DRAFT_FENCE, WIDGET_FENCE, widgetsAsText } from "./widgets"
 import { EMPTY_BORDER, SPLIT, color, syntaxStyle } from "./theme"
@@ -23,6 +25,7 @@ const COMMANDS: [string, string][] = [
   ["/copy", "Copy the last answer"],
   ["/find", "Find in this chat (Ctrl+F)"],
   ["/reload", "Reload this chat from ChatGPT"],
+  ["/restart", "Restart the app to load new code (F5)"],
   ["/help", "Keys and commands"],
   ["/exit", "Quit"],
 ]
@@ -472,6 +475,17 @@ export function App(props: AppProps) {
     await copyText(last.text, "Copied the last answer")
   }
 
+  /** Quit with RESTART_CODE; index.tsx starts a fresh copy that reopens this chat. */
+  function restart() {
+    const file = process.env.CHATGPT_TUI_RESTART_FILE
+    if (!file) return flash("Restart works when the app is started with bun src/index.tsx", true)
+    if (busy()) return flash("Wait for the answer to finish, or press Ctrl+C", true)
+    writeFileSync(file, chat.id ?? "")
+    process.exitCode = RESTART_CODE
+    renderer.destroy()
+    setTimeout(() => process.exit(RESTART_CODE), 500).unref()
+  }
+
   function runCommand(command: string) {
     const [name, ...rest] = command.split(/\s+/)
     const argument = rest.join(" ").trim()
@@ -487,6 +501,7 @@ export function App(props: AppProps) {
       case "/find": if (argument) setFindQuery(argument); return openFind()
       case "/reload": return chat.id ? void openConversation(chat.id) : flash("Nothing to reload", true)
       case "/help": return openHelp()
+      case "/restart": return restart()
       case "/exit": case "/quit": return renderer.destroy()
       default: return flash(`Unknown command ${name}`, true)
     }
@@ -556,6 +571,7 @@ export function App(props: AppProps) {
     }
     if (key.ctrl && key.name === "d" && !input?.plainText) return renderer.destroy()
     if (key.ctrl && key.name === "n") { key.preventDefault(); return newChat() }
+    if (key.name === "f5") { key.preventDefault(); return restart() }
     if (key.ctrl && key.name === "r") { key.preventDefault(); return openChats() }
     if ((key.ctrl || key.super) && key.name === "f") { key.preventDefault(); return openFind() }
     if (findOpen()) {
@@ -1192,6 +1208,7 @@ const KEYS: Record<string, string> = {
   "/chats": "ctrl+r",
   "/model": "ctrl+o",
   "/find": "ctrl+f",
+  "/restart": "f5",
   "/exit": "ctrl+c",
 }
 
