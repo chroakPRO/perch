@@ -893,7 +893,7 @@ export function App(props: AppProps) {
         </box>
       </box>
       {/* footer, aligned with the input text: chat title or status on the left, model on the right */}
-      <box width="100%" flexDirection="row" gap={2} height={1} paddingLeft={1 + gutter()} paddingRight={gutter()} visible={!answersOnly()}>
+      <box width="100%" flexDirection="row" gap={2} height={1} marginTop={1} paddingLeft={1 + gutter()} paddingRight={gutter()} visible={!answersOnly()}>
         <box flexDirection="row" flexGrow={1} flexBasis={0} flexShrink={1} minWidth={0} gap={1}>
           <Show
             when={busy() || status()}
