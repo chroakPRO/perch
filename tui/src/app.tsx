@@ -67,6 +67,8 @@ export function App(props: AppProps) {
   const [chats, setChats] = createSignal<api.ConversationSummary[]>([])
   const [chatsLoading, setChatsLoading] = createSignal(false)
   const [chatsMore, setChatsMore] = createSignal(true)
+  const [hoveredRecent, setHoveredRecent] = createSignal(-1)
+  const recentChats = () => chats().slice(0, 3)
   const [loadingMore, setLoadingMore] = createSignal(false)
   const [searchResults, setSearchResults] = createSignal<api.ConversationSummary[] | null>(null)
   const [searchCursor, setSearchCursor] = createSignal<string | null>(null)
@@ -181,6 +183,7 @@ export function App(props: AppProps) {
     setChat({ id: null, title: "New chat", messages: [] })
     setDialog(null)
     focusInput()
+    void refreshChats()
   }
 
   const PAGE = 50
@@ -965,6 +968,34 @@ export function App(props: AppProps) {
           <Show when={findOpen()}>{findBar}</Show>
         </box>
       </box>
+
+      {/* home: the latest chats under the prompt, click to reopen */}
+      <Show when={!hasMessages() && !findOpen() && recentChats().length > 0 && dimensions().height >= 20}>
+        <box width="100%" alignItems="center" flexShrink={0} marginTop={2}>
+          <box width="100%" maxWidth={75} flexDirection="column">
+            <box paddingLeft={3} paddingRight={2}>
+              <text selectable={false} fg={color.muted}>Recent</text>
+            </box>
+            <For each={recentChats()}>
+              {(item, index) => (
+                <box
+                  flexDirection="row"
+                  gap={2}
+                  paddingLeft={3}
+                  paddingRight={2}
+                  backgroundColor={hoveredRecent() === index() ? color.raised : RGBA.fromInts(0, 0, 0, 0)}
+                  onMouseOver={() => setHoveredRecent(index())}
+                  onMouseOut={() => setHoveredRecent((at) => (at === index() ? -1 : at))}
+                  onMouseUp={() => void openConversation(item.id)}
+                >
+                  <text selectable={false} flexGrow={1} fg={color.text} overflow="hidden" wrapMode="none">{item.title || "Untitled"}</text>
+                  <text selectable={false} flexShrink={0} fg={color.muted}>{relativeTime(item.update_time)}</text>
+                </box>
+              )}
+            </For>
+          </box>
+        </box>
+      </Show>
 
       <Show when={!hasMessages()}>
         <box flexGrow={1} minHeight={0} />
